@@ -1,0 +1,13 @@
+{
+  "name": "Som da Mesa",
+  "version": "0.1.0",
+  "manifest_version": 1,
+  "description": "Teste de som para mestre e jogadores",
+  "action": {
+    "title": "Som da Mesa",
+    "icon": "/som-da-mesa/icon.svg",
+    "popover": "/som-da-mesa/index.html",
+    "width": 340,
+    "height": 520
+  }
+}

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Som da Mesa</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; background: #222639; color: #eee; font: 14px system-ui, sans-serif; display: grid; gap: 10px; }
+  button, input, select { font: inherit; color: inherit; background: #2c3150; border: 1px solid #4a506e; border-radius: 6px; padding: 9px; max-width: 100%; }
+  button { cursor: pointer; }
+  #ativar { background: #bb99ff; color: #191b2b; border: 0; font-size: 18px; font-weight: 700; padding: 16px; }
+  #mestre { display: grid; gap: 8px; }
+  .linha { display: flex; gap: 8px; }
+  .linha > :first-child { flex: 1; min-width: 0; }
+  [hidden] { display: none !important; }
+  p { margin: 0; }
+</style>
+</head>
+<body>
+<button id="ativar">Ativar som</button>
+<div id="mestre" hidden>
+  <div class="linha"><select id="lista" aria-label="Meus sons"></select><button id="atualizar">Atualizar</button></div>
+  <button id="tocarLista">Tocar meu som para todos</button>
+  <div class="linha"><input id="link" aria-label="Link" value="https://www.youtube.com/watch?v=VxrH8mUWyGc"><button id="tocarLink">Tocar link</button></div>
+  <label>Do computador, só para mim <input id="arquivo" type="file" accept="audio/*"></label>
+  <label><input id="repetir" type="checkbox" checked> Repetir</label>
+  <button id="parar">Parar</button>
+</div>
+<div id="caixaVideo" hidden><div id="video"></div></div>
+<label>Meu volume <input id="volume" type="range" min="0" max="100" value="60"></label>
+<p id="aviso" role="status">Conectando…</p>
+
+<script type="module">
+import OBR from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
+
+const CHAVE = "com.somdamesa/estado";
+const $ = id => document.getElementById(id);
+const avisar = m => $("aviso").textContent = m;
+const audio = new Audio();
+let ativado = false, estado = null, yt = null, promessaYT = null;
+const volume = () => Number($("volume").value);
+
+// som mudo e curto: um toque nele libera o áudio no celular
+function silencio() {
+  const n = 800, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
+  const t = (p, s) => [...s].forEach((c, i) => b[p + i] = c.charCodeAt(0));
+  t(0, "RIFF"); v.setUint32(4, 36 + n, true); t(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true);
+  v.setUint16(32, 1, true); v.setUint16(34, 8, true); t(36, "data"); v.setUint32(40, n, true); b.fill(128, 44);
+  return URL.createObjectURL(new Blob([b], { type: "audio/wav" }));
+}
+
+function marcarAtivado() {
+  ativado = true;
+  $("ativar").textContent = "Som ativado";
+  OBR.action.setBadgeText(undefined);
+}
+function liberar() {
+  if (ativado) return;
+  marcarAtivado();
+  audio.src = silencio();
+  audio.play().catch(() => {});
+}
+
+function carregarYT() {
+  return promessaYT ??= new Promise((ok, erro) => {
+    window.onYouTubeIframeAPIReady = () => {
+      const p = new YT.Player("video", {
+        width: "100%", height: "200",
+        playerVars: { playsinline: 1, origin: location.origin },
+        events: {
+          onReady: () => ok(p),
+          onStateChange: e => { if (e.data === 0 && estado?.repetir) { p.seekTo(0); p.playVideo(); } },
+          onError: e => avisar("O YouTube recusou este vídeo (erro " + e.data + ").")
+        }
+      });
+    };
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = () => erro(new Error("YouTube"));
+    document.head.append(s);
+  });
+}
+
+async function aplicar() {
+  const e = estado;
+  OBR.action.setBadgeText(e?.tocando && !ativado ? "!" : undefined);
+  if (!e?.tocando) {
+    audio.pause(); yt?.stopVideo(); $("caixaVideo").hidden = true;
+    return avisar("Nada tocando.");
+  }
+  if (e.tipo === "yt") {
+    audio.pause(); $("caixaVideo").hidden = false;
+    yt = await carregarYT();
+    if (estado !== e) return;
+    yt.setVolume(volume());
+    ativado ? yt.loadVideoById(e.src) : yt.cueVideoById(e.src);
+    return avisar("Se não ouvir, toque no vídeo.");
+  }
+  yt?.stopVideo(); $("caixaVideo").hidden = true;
+  audio.src = e.src; audio.loop = e.repetir; audio.volume = volume() / 100;
+  if (!ativado) return avisar("Toque em Ativar som para ouvir.");
+  audio.play().then(() => avisar("Tocando."))
+    .catch(err => avisar("Não tocou: " + err.name + ". Toque em Ativar som de novo."));
+}
+
+$("ativar").onclick = () => {
+  if (estado?.tocando) { marcarAtivado(); aplicar(); }
+  else { ativado = false; liberar(); avisar("Pronto. Aguarde o mestre tocar."); }
+};
+$("volume").oninput = () => { audio.volume = volume() / 100; yt?.setVolume(volume()); };
+
+function publicar(dados) {
+  OBR.room.setMetadata({ [CHAVE]: { ...dados, repetir: $("repetir").checked, id: Date.now() } });
+}
+$("tocarLista").onclick = () => {
+  if (!$("lista").value) return avisar("Envie um MP3 para a pasta sons no GitHub.");
+  liberar();
+  publicar({ tocando: true, tipo: "audio", src: $("lista").value });
+};
+$("tocarLink").onclick = () => {
+  let u;
+  try { u = new URL($("link").value.trim()); } catch { return avisar("Link inválido."); }
+  const id = /youtu/.test(u.hostname) && u.href.match(/(?:youtu\.be\/|[?&]v=|\/shorts\/)([\w-]{11})/)?.[1];
+  if (u.hostname.endsWith("dropbox.com")) { u.searchParams.delete("dl"); u.searchParams.set("raw", "1"); }
+  liberar();
+  publicar(id ? { tocando: true, tipo: "yt", src: id } : { tocando: true, tipo: "audio", src: u.href });
+};
+$("parar").onclick = () => { audio.pause(); publicar({ tocando: false }); };
+$("arquivo").onchange = () => {
+  const f = $("arquivo").files[0];
+  if (!f) return;
+  marcarAtivado();
+  yt?.stopVideo();
+  audio.src = URL.createObjectURL(f); audio.loop = $("repetir").checked; audio.volume = volume() / 100;
+  audio.play().then(() => avisar("Tocando só para você.")).catch(() => avisar("Não consegui tocar este arquivo."));
+};
+
+// lista os áudios da pasta "sons" do repositório
+async function listar() {
+  const dono = location.hostname.split(".")[0], repo = location.pathname.split("/")[1];
+  let itens = [];
+  try {
+    const r = await fetch(`https://api.github.com/repos/${dono}/${repo}/contents/sons`, { cache: "no-store" });
+    if (r.ok) itens = (await r.json()).filter(f => /\.(mp3|ogg|wav|m4a)$/i.test(f.name));
+  } catch {}
+  $("lista").replaceChildren(...itens.map(f => new Option(f.name, "sons/" + encodeURIComponent(f.name))));
+  if (!itens.length) $("lista").append(new Option("Pasta sons vazia", ""));
+}
+$("atualizar").onclick = listar;
+
+OBR.onReady(async () => {
+  const mestre = await OBR.player.getRole() === "GM";
+  $("mestre").hidden = !mestre;
+  if (mestre) listar();
+  OBR.action.setHeight(mestre ? 640 : 420);
+  const receber = m => {
+    const novo = m[CHAVE] ?? null;
+    if (JSON.stringify(novo) === JSON.stringify(estado)) return;
+    estado = novo;
+    aplicar().catch(() => avisar("Não consegui carregar o YouTube."));
+  };
+  avisar("Nada tocando.");
+  receber(await OBR.room.getMetadata());
+  OBR.room.onMetadataChange(receber);
+});
+</script>
+</body>
+</html>
