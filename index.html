@@ -1,156 +1,325 @@
 <!doctype html>
 <html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Som da Mesa</title>
 <style>
   :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; padding: 12px; background: #222639; color: #eee; font: 14px system-ui, sans-serif; display: grid; gap: 10px; }
-  button, input, select { font: inherit; color: inherit; background: #2c3150; border: 1px solid #4a506e; border-radius: 6px; padding: 9px; max-width: 100%; }
-  button { cursor: pointer; }
-  #ativar { background: #bb99ff; color: #191b2b; border: 0; font-size: 18px; font-weight: 700; padding: 16px; }
-  #mestre { display: grid; gap: 8px; }
-  .linha { display: flex; gap: 8px; }
-  .linha > :first-child { flex: 1; min-width: 0; }
+  body { margin: 0; background: #222639; color: #fff; font: 13px Roboto, system-ui, sans-serif; }
   [hidden] { display: none !important; }
-  p { margin: 0; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 6px; cursor: pointer; border-radius: 50%; }
+  button:hover { background: #ffffff1a; }
+  svg { width: 20px; height: 20px; fill: currentColor; display: block; }
+  input, select { font: inherit; color: inherit; background: #171a28; border: 0; border-bottom: 1px solid #aaa; padding: 4px; min-width: 0; }
+  input[type=range] { accent-color: #bb99ff; border: 0; background: none; width: 90px; }
+  input[type=color] { width: 40px; padding: 0; }
+  input[type=number] { width: 48px; }
+  .barra { display: flex; align-items: center; gap: 6px; padding: 8px 12px; }
+  #topo { background: #2e3347; position: sticky; top: 0; z-index: 2; }
+  .espaco { flex: 1; }
+  .grade { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 8px 16px; }
+  .card { background: #2b3044; border: 2px solid transparent; border-radius: 6px; height: 124px; display: flex; flex-direction: column; overflow: hidden; position: relative; cursor: pointer; }
+  .card.ativo { border-color: #bb99ff; }
+  .face { flex: 1; display: grid; place-items: center; font-size: 42px; }
+  .pasta { width: 66px; height: 50px; border-radius: 4px 6px 6px 6px; display: grid; place-items: center; font-size: 20px; position: relative; }
+  .pasta::before { content: ""; position: absolute; left: 0; top: -7px; width: 28px; height: 10px; border-radius: 4px 4px 0 0; background: inherit; }
+  .rodape { display: flex; align-items: center; background: #0008; padding-left: 10px; }
+  .rodape span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .card > input[type=range] { position: absolute; top: 4px; left: 8px; width: calc(100% - 16px); }
+  .linha { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 16px; padding: 10px; background: #2b3044; border-radius: 8px; }
+  .mais { display: block; width: calc(100% - 32px); margin: 8px 16px; padding: 14px; font-size: 28px; background: #3a3f54; border-radius: 8px; }
+  #jogador { padding: 12px; display: grid; gap: 10px; }
+  #ativar { background: #bb99ff; color: #191b2b; font-weight: 700; font-size: 18px; padding: 16px; border-radius: 8px; }
+  #aviso { padding: 6px 16px; opacity: .7; }
 </style>
-</head>
-<body>
-<button id="ativar">Ativar som</button>
-<div id="mestre" hidden>
-  <div class="linha"><select id="lista" aria-label="Meus sons"></select><button id="atualizar">Atualizar</button></div>
-  <button id="tocarLista">Tocar meu som para todos</button>
-  <div class="linha"><input id="link" aria-label="Link" placeholder="Link do Dropbox ou direto de MP3"><button id="tocarLink">Tocar link</button></div>
-  <label><input id="repetir" type="checkbox" checked> Repetir</label>
-  <button id="parar">Parar</button>
-</div>
-<label>Meu volume <input id="volume" type="range" min="0" max="100" value="60"></label>
-<p id="aviso" role="status">Conectando…</p>
-
+<div id="jogador" hidden><button id="ativar">Ativar som</button><label>Meu volume <input id="meu" type="range" min="0" max="1" step="0.05" value="0.8"></label></div>
+<div id="mestre" hidden><div id="topo" class="barra"></div><div id="tela"></div></div>
+<p id="aviso">Conectando…</p>
+<input id="arquivos" type="file" accept="audio/*" multiple hidden><input id="importar" type="file" accept=".djinni,.json,.txt" hidden>
 <script type="module">
 import OBR from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 
-const CHAVE = "com.somdamesa/estado";
+const CANAL = "com.somdamesa/rtc";
+const REDE = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
 const $ = id => document.getElementById(id);
-const avisar = m => $("aviso").textContent = m;
-const audio = new Audio();
-let ativado = false, estado = null;
-const volume = () => Number($("volume").value);
+const avisar = t => $("aviso").textContent = t;
+const enviar = m => OBR.broadcast.sendMessage(CANAL, m, { destination: "REMOTE" });
 
-// som mudo e curto: um toque nele libera o áudio no celular
-function silencio() {
-  const n = 800, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
-  const t = (p, s) => [...s].forEach((c, i) => b[p + i] = c.charCodeAt(0));
-  t(0, "RIFF"); v.setUint32(4, 36 + n, true); t(8, "WAVEfmt "); v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true);
-  v.setUint16(32, 1, true); v.setUint16(34, 8, true); t(36, "data"); v.setUint32(40, n, true); b.fill(128, 44);
-  return URL.createObjectURL(new Blob([b], { type: "audio/wav" }));
-}
-
-function marcarAtivado() {
-  ativado = true;
-  $("ativar").textContent = "Som ativado";
-  $("ativar").disabled = true;
-  OBR.action.setBadgeText(undefined);
-}
-function liberar() {
-  if (ativado) return;
-  marcarAtivado();
-  audio.src = silencio();
-  audio.play().catch(() => {});
-}
-
-// todos ouvem o mesmo ponto da faixa, contado desde que o mestre apertou tocar
-function sincronizar() {
-  if (!estado?.tocando || !isFinite(audio.duration) || audio.src.startsWith("blob:")) return;
-  let t = (Date.now() - estado.id) / 1000;
-  if (estado.repetir) t %= audio.duration;
-  else if (t >= audio.duration) return audio.pause();
-  if (Math.abs(audio.currentTime - t) > 1.5) audio.currentTime = t;
-}
-audio.onloadedmetadata = sincronizar;
-
-function tocar() {
-  audio.play().then(() => { sincronizar(); avisar("Tocando."); })
-    .catch(err => {
-      ativado = false;
-      $("ativar").disabled = false;
-      $("ativar").textContent = "Ativar som";
-      avisar("Não tocou (" + err.name + "). Toque em Ativar som.");
-    });
-}
-
-function aplicar() {
-  const e = estado;
-  OBR.action.setBadgeText(e?.tocando && !ativado ? "!" : undefined);
-  if (!e?.tocando || e.tipo === "yt") { audio.pause(); return avisar("Nada tocando."); }
-  audio.src = e.src; audio.loop = e.repetir; audio.volume = volume() / 100;
-  if (!ativado) return avisar("Toque em Ativar som para ouvir.");
-  tocar();
-}
-
-$("ativar").onclick = () => {
-  if (ativado) return;
-  if (estado?.tocando && estado.tipo !== "yt") { marcarAtivado(); aplicar(); }
-  else { liberar(); avisar("Pronto. Aguarde o mestre tocar."); }
-};
-
-// ao voltar para o navegador, retoma no ponto certo
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden || !ativado || !estado?.tocando || estado.tipo === "yt") return;
-  sincronizar();
-  if (audio.paused && !audio.ended) tocar();
+// espera o navegador descobrir os endereços de rede
+const juntar = pc => new Promise(ok => {
+  if (pc.iceGatheringState === "complete") return ok();
+  pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && ok();
+  setTimeout(ok, 2500);
 });
-$("volume").oninput = () => { audio.volume = volume() / 100; };
+// pede qualidade de música (estéreo) em vez de voz
+const musica = sdp => {
+  const n = sdp.match(/a=rtpmap:(\d+) opus/i)?.[1];
+  return n ? sdp.replace(new RegExp(`a=fmtp:${n} ([^\r\n]*)`), `a=fmtp:${n} $1;stereo=1;sprop-stereo=1;maxaveragebitrate=96000`) : sdp;
+};
 
-function publicar(dados) {
-  OBR.room.setMetadata({ [CHAVE]: { ...dados, repetir: $("repetir").checked, id: Date.now() } });
+/* ---------- mestre: biblioteca, mistura e transmissão ---------- */
+let ctx, mistura, paraTodos, monitor, destino, banco, lib = {}, pasta = null, som = null, todos = true, volume = 1, pausado = false, salvar_ = false;
+const arquivos = new Map(), urls = new Map(), tocando = new Map(), ouvintes = new Map();
+const loja = modo => banco.transaction("sons", modo).objectStore("sons");
+const pronto = p => new Promise((ok, erro) => { p.onsuccess = () => ok(p.result); p.onerror = () => erro(p.error); });
+const salvar = () => pronto(loja("readwrite").put(JSON.stringify(lib), "__lib"));
+const id = () => Date.now() + Math.floor(Math.random() * 1000);
+const base = n => n.replace(/\.\w+$/, "").toLowerCase();
+
+const I = { pasta: "M3 5h7l2 2h9v12H3z", salvar: "M4 3h13l4 4v14H4zm3 2v5h9V5zm5 8a3 3 0 100 6 3 3 0 000-6z",
+  pausa: "M6 5h4v14H6zm8 0h4v14h-4z", tocar: "M7 5l12 7-12 7z", parar: "M6 6h12v12H6z",
+  grupo: "M8 11a3 3 0 100-6 3 3 0 000 6zm8 0a3 3 0 100-6 3 3 0 000 6zM2 19c0-6 12-6 12 0zm13 0c0-2-1-3-2-4 3-2 9-1 9 4z",
+  eu: "M12 12a4 4 0 100-8 4 4 0 000 8zm-8 8c0-7 16-7 16 0z", volume: "M3 9h4l5-5v16l-5-5H3zm11-1c3 2 3 6 0 8z",
+  voltar: "M15 4l2 2-6 6 6 6-2 2-8-8z", lixo: "M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z", lapis: "M3 17l11-11 4 4L7 21H3zM15 5l2-2 4 4-2 2z" };
+
+// cria um elemento: h("div", {propriedades}, filhos...)
+function h(tag, p = {}, ...filhos) { const e = Object.assign(document.createElement(tag), p); e.append(...filhos.filter(f => f !== null)); return e; }
+function ic(nome, titulo, clique) {
+  const b = h("button", { title: titulo, onclick: ev => { ev.stopPropagation(); clique(ev); } });
+  b.innerHTML = `<svg viewBox="0 0 24 24"><path d="${I[nome]}"/></svg>`;
+  return b;
 }
-$("tocarLista").onclick = () => {
-  if (!$("lista").value) return avisar("Envie um MP3 para a pasta sons no GitHub.");
-  liberar();
-  publicar({ tocando: true, tipo: "audio", src: $("lista").value });
+const faixaVol = (valor, muda, max = 100) => h("input", { type: "range", min: 0, max, step: max / 100, value: valor,
+  onclick: e => e.stopPropagation(), oninput: e => muda(Number(e.target.value)), onchange: salvar });
+// apagar pede um segundo clique
+function lixo(acao) {
+  const b = ic("lixo", "Apagar", () => { if (b.dataset.certeza) return acao(); b.dataset.certeza = 1; b.textContent = "Apagar?"; });
+  return b;
+}
+
+async function iniciarMestre() {
+  ctx = new AudioContext();
+  mistura = ctx.createGain(); paraTodos = ctx.createGain(); monitor = ctx.createGain();
+  destino = ctx.createMediaStreamDestination();
+  mistura.connect(paraTodos).connect(destino); mistura.connect(monitor).connect(ctx.destination);
+  document.addEventListener("click", () => ctx.resume());
+  const abrir = indexedDB.open("som-da-mesa", 1);
+  abrir.onupgradeneeded = () => abrir.result.createObjectStore("sons");
+  banco = await pronto(abrir);
+  navigator.storage?.persist?.();
+  const [nomes, valores] = await Promise.all([pronto(loja("readonly").getAllKeys()), pronto(loja("readonly").getAll())]);
+  nomes.forEach((n, i) => n === "__lib" ? lib = JSON.parse(valores[i]) : arquivos.set(n, valores[i]));
+  desenhar();
+  enviar({ t: "mestre" });
+}
+
+// liga sons importados aos MP3 que têm o mesmo nome
+function casar() {
+  const porNome = new Map([...arquivos.keys()].map(n => [base(n), n]));
+  for (const p of Object.values(lib)) for (const s of p.streams) for (const t of s.streamData) {
+    if (arquivos.has(t.link)) continue;
+    const achado = porNome.get(t.name.toLowerCase()) || (s.streamData.length === 1 && porNome.get(s.streamName.toLowerCase()));
+    if (achado) t.link = achado;
+  }
+}
+
+function tocar(s) {
+  ctx.resume();
+  const validas = s.streamData.filter(t => arquivos.has(t.link));
+  if (!validas.length) return avisar("Sem MP3 neste som. Abra o lápis e adicione.");
+  const ganho = ctx.createGain();
+  ganho.gain.value = s.streamVolume / 100;
+  ganho.connect(mistura);
+  const ativo = { s, ganho, faixas: [] };
+  tocando.set(s.id, ativo);
+  pausado = false;
+  for (const t of validas) {
+    if (!urls.has(t.link)) urls.set(t.link, URL.createObjectURL(arquivos.get(t.link)));
+    const el = new Audio(urls.get(t.link)), g = ctx.createGain(), f = { el, g, t };
+    g.gain.value = t.mute ? 0 : t.volume / 100;
+    ctx.createMediaElementSource(el).connect(g).connect(ganho);
+    const intervalo = t.loop && (t.loop1 || t.loop2);
+    el.loop = t.loop && !intervalo;
+    el.onended = () => {
+      const min = Math.min(t.loop1, t.loop2), max = Math.max(t.loop1, t.loop2);
+      if (intervalo) f.espera = setTimeout(() => el.play(), (min + Math.random() * (max - min)) * 1000);
+      else if (ativo.faixas.every(x => x.el.ended)) { tocando.delete(s.id); desenhar(); }
+    };
+    ativo.faixas.push(f);
+    el.play();
+  }
+  desenhar();
+}
+function parar(idSom) {
+  const a = tocando.get(idSom);
+  if (!a) return;
+  tocando.delete(idSom);
+  const fim = a.s.streamFade ? a.s.streamFadeTime : 0;
+  a.faixas.forEach(f => clearTimeout(f.espera));
+  a.ganho.gain.setValueAtTime(a.ganho.gain.value, ctx.currentTime);
+  a.ganho.gain.linearRampToValueAtTime(0, ctx.currentTime + fim + 0.05);
+  setTimeout(() => { a.faixas.forEach(f => { f.el.onended = null; f.el.pause(); }); a.ganho.disconnect(); }, fim * 1000 + 60);
+  desenhar();
+}
+function pausarTudo() {
+  pausado = !pausado;
+  tocando.forEach(a => a.faixas.forEach(f => { clearTimeout(f.espera); pausado ? f.el.pause() : f.el.play(); }));
+  desenhar();
+}
+
+function topo() {
+  $("topo").replaceChildren(
+    ic("pasta", "Todas as pastas", () => { pasta = som = null; desenhar(); }),
+    ic("salvar", "Importar ou exportar", () => { salvar_ = !salvar_; desenhar(); }),
+    ...(salvar_ ? [h("button", { textContent: "Importar", onclick: () => $("importar").click() }), h("button", { textContent: "Exportar", onclick: exportar })] : []),
+    h("span", { className: "espaco" }),
+    ...(tocando.size ? [ic(pausado ? "tocar" : "pausa", pausado ? "Continuar" : "Pausar", pausarTudo),
+      ic("parar", "Parar tudo", () => [...tocando.keys()].forEach(parar))] : []),
+    ic(todos ? "grupo" : "eu", todos ? "Tocando para todos" : "Tocando só para mim", () => { todos = !todos; paraTodos.gain.value = todos ? 1 : 0; avisar(todos ? "Tocando para todos." : "Tocando só para você."); topo(); }),
+    ic("volume", "Meu volume (silenciar)", () => { volume = volume ? 0 : 1; monitor.gain.value = volume; topo(); }),
+    faixaVol(volume, v => monitor.gain.value = volume = v, 1));
+}
+function cabecalho(titulo, ...botoes) {
+  return h("div", { className: "barra" }, pasta ? ic("voltar", "Voltar", () => { som ? som = null : pasta = null; desenhar(); }) : null,
+    titulo, h("span", { className: "espaco" }), ...botoes);
+}
+const ordenar = () => h("button", { textContent: "A↓Z", title: "Ordenar", onclick: () => {
+  if (pasta) lib[pasta].streams.sort((a, b) => a.streamName.localeCompare(b.streamName));
+  else lib = Object.fromEntries(Object.entries(lib).sort(([, a], [, b]) => a.folderName.localeCompare(b.folderName)));
+  salvar(); desenhar();
+} });
+const rodape = (nome, editar) => h("div", { className: "rodape" }, h("span", { textContent: nome }), ic("lapis", "Editar", editar));
+
+function desenhar() {
+  topo();
+  const p = lib[pasta];
+  if (som) return telaSom(p);
+  if (!p) {
+    const nova = h("button", { textContent: "＋", title: "Nova pasta", onclick: () => {
+      const n = id(); lib["p" + n] = { folderName: "Nova pasta", folderColor: "#7e57c2", id: n, streams: [] }; salvar(); desenhar(); } });
+    $("tela").replaceChildren(cabecalho(h("b", { textContent: "Todas as pastas" }), ordenar(), nova),
+      h("div", { className: "grade" }, ...Object.entries(lib).map(([chave, f]) => {
+        const card = h("div", { className: "card", onclick: () => { pasta = chave; desenhar(); } },
+          h("div", { className: "face" }, h("div", { className: "pasta", textContent: f.folderName.slice(0, 2), style: "background:" + f.folderColor })),
+          rodape(f.folderName, () => editarPasta(chave)));
+        return card;
+      })));
+    return;
+  }
+  $("tela").replaceChildren(cabecalho(h("b", { textContent: p.folderName }), ordenar(), lixo(() => {
+    p.streams.forEach(s => parar(s.id)); delete lib[pasta]; pasta = null; salvar(); desenhar(); })),
+    h("div", { className: "grade" }, ...p.streams.map(s => {
+      const a = tocando.get(s.id);
+      return h("div", { className: a ? "card ativo" : "card", onclick: () => a ? parar(s.id) : tocar(s) },
+        a ? faixaVol(s.streamVolume, v => { s.streamVolume = v; a.ganho.gain.value = v / 100; }) : null,
+        h("div", { className: "face", textContent: s.streamIcon }),
+        rodape(s.streamName, () => { som = s.id; desenhar(); }));
+    })),
+    h("button", { className: "mais", textContent: "+", onclick: () => {
+      const s = { streamName: "Novo som", streamIcon: "🎵", streamVolume: 60, streamFade: true, streamFadeTime: 2, id: id(), folderId: p.id, interval: 0, playing: false, streamData: [] };
+      p.streams.push(s); som = s.id; salvar(); desenhar(); } }));
+}
+function editarPasta(chave) {
+  const f = lib[chave];
+  $("tela").replaceChildren(h("div", { className: "linha" },
+    h("input", { value: f.folderName, oninput: e => f.folderName = e.target.value }),
+    h("input", { type: "color", value: f.folderColor, oninput: e => f.folderColor = e.target.value }),
+    h("button", { textContent: "Pronto", onclick: () => { salvar(); desenhar(); } })));
+}
+function telaSom(p) {
+  const s = p.streams.find(x => x.id === som);
+  const campo = (obj, chave, extra) => h("input", { value: obj[chave], onchange: e => { obj[chave] = e.target.value; salvar(); }, ...extra });
+  const fade = h("span", { textContent: `Fade out ${s.streamFade ? s.streamFadeTime : 0}s` });
+  $("tela").replaceChildren(
+    cabecalho(campo(s, "streamIcon", { size: 2, title: "Emoji (Windows + ponto)" }),
+      campo(s, "streamName", { size: 14 }), ic("volume", "Volume para todos", () => {}),
+      faixaVol(s.streamVolume, v => { s.streamVolume = v; const a = tocando.get(s.id); if (a) a.ganho.gain.value = v / 100; }),
+      h("label", {}, fade, h("input", { type: "range", min: 0, max: 15, value: s.streamFade ? s.streamFadeTime : 0,
+        oninput: e => { s.streamFadeTime = Number(e.target.value); s.streamFade = s.streamFadeTime > 0; fade.textContent = `Fade out ${s.streamFadeTime}s`; }, onchange: salvar })),
+      lixo(() => { parar(s.id); p.streams = p.streams.filter(x => x !== s); som = null; salvar(); desenhar(); })),
+    h("div", { className: "barra" }, ...[..."🌳🔥🌧️🌊⚔️🐉👻🤫🎻🍺🏰🌙💀🐺⚡👣".matchAll(/\p{Extended_Pictographic}\uFE0F?/gu)].map(m =>
+      h("button", { textContent: m[0], onclick: () => { s.streamIcon = m[0]; salvar(); desenhar(); } }))),
+    ...s.streamData.map(t => {
+      const lista = h("select", { onchange: e => { t.link = e.target.value; salvar(); desenhar(); } },
+        new Option(arquivos.has(t.link) ? "" : "⚠ escolha o MP3", t.link), ...[...arquivos.keys()].map(n => new Option(n, n)));
+      lista.value = t.link;
+      const vivo = () => tocando.get(s.id)?.faixas.find(f => f.t === t);
+      return h("div", { className: "linha" }, campo(t, "name", { size: 10 }), lista,
+        faixaVol(t.volume, v => { t.volume = v; const f = vivo(); if (f) f.g.gain.value = v / 100; }),
+        h("label", {}, h("input", { type: "checkbox", checked: t.loop, onchange: e => { t.loop = e.target.checked; salvar(); } }), "Loop"),
+        h("label", {}, "intervalo ", campo(t, "loop1", { type: "number", min: 0, onchange: e => { t.loop1 = +e.target.value; salvar(); } }),
+          " a ", campo(t, "loop2", { type: "number", min: 0, onchange: e => { t.loop2 = +e.target.value; salvar(); } }), " s"),
+        lixo(() => { s.streamData = s.streamData.filter(x => x !== t); salvar(); desenhar(); }));
+    }),
+    h("button", { className: "mais", textContent: "+", title: "Adicionar MP3", onclick: () => $("arquivos").click() }));
+}
+
+$("arquivos").onchange = async () => {
+  const s = lib[pasta]?.streams.find(x => x.id === som);
+  for (const f of $("arquivos").files) {
+    await pronto(loja("readwrite").put(f, f.name));
+    arquivos.set(f.name, f); urls.delete(f.name);
+    const falta = s?.streamData.find(t => !arquivos.has(t.link));
+    if (falta) falta.link = f.name;
+    else s?.streamData.push({ name: f.name.replace(/\.\w+$/, ""), link: f.name, volume: 70, id: id(), mute: false, loop: true, loop1: 0, loop2: 0, playing: false });
+  }
+  $("arquivos").value = ""; casar(); await salvar(); desenhar();
 };
-$("tocarLink").onclick = () => {
-  let u;
-  try { u = new URL($("link").value.trim()); } catch { return avisar("Link inválido."); }
-  if (/youtu/.test(u.hostname)) return avisar("YouTube saiu do teste. Use um MP3.");
-  if (u.hostname.endsWith("dropbox.com")) { u.searchParams.delete("dl"); u.searchParams.set("raw", "1"); }
-  liberar();
-  publicar({ tocando: true, tipo: "audio", src: u.href });
-};
-$("parar").onclick = () => { audio.pause(); publicar({ tocando: false }); };
-// lista os áudios da pasta "sons" do repositório
-async function listar() {
-  const dono = location.hostname.split(".")[0], repo = location.pathname.split("/")[1];
-  let itens = [];
+$("importar").onchange = async () => {
   try {
-    const r = await fetch(`https://api.github.com/repos/${dono}/${repo}/contents/sons`, { cache: "no-store" });
-    if (r.ok) itens = (await r.json()).filter(f => /\.(mp3|ogg|wav|m4a)$/i.test(f.name));
-  } catch {}
-  $("lista").replaceChildren(...itens.map(f => new Option(f.name, "sons/" + encodeURIComponent(f.name))));
-  if (!itens.length) $("lista").append(new Option("Pasta sons vazia", ""));
+    const dados = JSON.parse(await $("importar").files[0].text());
+    if (!Object.values(dados).every(p => Array.isArray(p.streams))) throw 0;
+    Object.assign(lib, dados); casar(); await salvar(); avisar("Importado. Sons com link do YouTube precisam de um MP3.");
+  } catch { avisar("Este arquivo não é um .djinni válido."); }
+  $("importar").value = ""; salvar_ = false; pasta = som = null; desenhar();
+};
+function exportar() {
+  h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(lib)])), download: "som-da-mesa.djinni" }).click();
 }
-$("atualizar").onclick = listar;
+
+const contar = () => avisar("Jogadores ouvindo: " + [...ouvintes.values()].filter(p => p.connectionState === "connected").length);
+async function atender(id) {
+  ouvintes.get(id)?.close();
+  const pc = new RTCPeerConnection(REDE);
+  ouvintes.set(id, pc);
+  pc.addTrack(destino.stream.getAudioTracks()[0], destino.stream);
+  pc.onconnectionstatechange = contar;
+  await pc.setLocalDescription(await pc.createOffer());
+  await juntar(pc);
+  enviar({ t: "oferta", para: id, sdp: musica(pc.localDescription.sdp) });
+}
+
+/* ---------- jogador: só recebe o som ---------- */
+const radio = new Audio();
+radio.volume = 0.8;
+let conexao, ativado = false, eu;
+
+function pedir() { avisar("Aguardando o mestre…"); enviar({ t: "quero" }); }
+async function responder(sdp) {
+  conexao?.close();
+  const pc = conexao = new RTCPeerConnection(REDE);
+  pc.ontrack = e => {
+    radio.srcObject = e.streams[0];
+    radio.play().catch(() => { ativado = false; $("ativar").disabled = false; avisar("Toque em Ativar som."); });
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "connected") avisar("Ouvindo a mesa.");
+    if (pc.connectionState === "failed") { avisar("Conexão falhou. Tentando de novo…"); setTimeout(pedir, 4000); }
+  };
+  await pc.setRemoteDescription({ type: "offer", sdp });
+  const resposta = await pc.createAnswer();
+  await pc.setLocalDescription({ type: "answer", sdp: musica(resposta.sdp) });
+  await juntar(pc);
+  enviar({ t: "resposta", sdp: pc.localDescription.sdp });
+}
+$("ativar").onclick = () => { ativado = true; $("ativar").disabled = true; pedir(); };
+$("meu").oninput = () => radio.volume = Number($("meu").value);
 
 OBR.onReady(async () => {
-  const mestre = await OBR.player.getRole() === "GM";
-  $("mestre").hidden = !mestre;
-  if (mestre) listar();
-  OBR.action.setHeight(mestre ? 440 : 220);
-  const receber = m => {
-    const novo = m[CHAVE] ?? null;
-    if (JSON.stringify(novo) === JSON.stringify(estado)) return;
-    estado = novo;
-    aplicar();
-  };
-  avisar("Nada tocando.");
-  receber(await OBR.room.getMetadata());
-  OBR.room.onMetadataChange(receber);
+  const gm = await OBR.player.getRole() === "GM";
+  eu = await OBR.player.getConnectionId();
+  $(gm ? "mestre" : "jogador").hidden = false;
+  OBR.action.setHeight(gm ? 520 : 230);
+  if (gm) OBR.action.setWidth(600);
+  OBR.broadcast.onMessage(CANAL, ({ data: m, connectionId: id }) => {
+    if (gm) {
+      if (m.t === "quero") atender(id);
+      if (m.t === "resposta") ouvintes.get(id)?.setRemoteDescription({ type: "answer", sdp: m.sdp }).catch(console.error);
+    } else if (ativado) {
+      if (m.t === "mestre") pedir();
+      if (m.t === "oferta" && m.para === eu) responder(m.sdp);
+    }
+  });
+  if (gm) { await iniciarMestre(); avisar("Pronto."); }
+  else avisar("Toque em Ativar som.");
 });
 </script>
-</body>
-</html>
