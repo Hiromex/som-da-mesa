@@ -34,7 +34,7 @@
 <div id="jogador" hidden><button id="ativar">Ativar som</button><label>Meu volume <input id="meu" type="range" min="0" max="1" step="0.05" value="0.8"></label></div>
 <div id="mestre" hidden><div id="topo" class="barra"></div><div id="tela"></div></div>
 <p id="aviso">Conectando…</p>
-<input id="arquivos" type="file" accept="audio/*" multiple hidden><input id="importar" type="file" accept=".djinni,.json,.txt" hidden>
+<input id="arquivos" type="file" accept="audio/*" multiple hidden><input id="importar" type="file" accept=".djinni,.json,.txt,.somdamesa" hidden>
 <script type="module">
 import OBR from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 
@@ -58,7 +58,8 @@ const musica = sdp => {
 
 /* ---------- mestre: biblioteca, mistura e transmissão ---------- */
 let ctx, mistura, paraTodos, monitor, destino, banco, lib = {}, pasta = null, som = null, todos = true, volume = 1, pausado = false, salvar_ = false;
-const arquivos = new Map(), urls = new Map(), tocando = new Map(), ouvintes = new Map();
+let alvo = null;
+const arquivos = new Set(), urls = new Map(), tocando = new Map(), ouvintes = new Map();
 const loja = modo => banco.transaction("sons", modo).objectStore("sons");
 const pronto = p => new Promise((ok, erro) => { p.onsuccess = () => ok(p.result); p.onerror = () => erro(p.error); });
 const salvar = () => pronto(loja("readwrite").put(JSON.stringify(lib), "__lib"));
@@ -96,25 +97,32 @@ async function iniciarMestre() {
   abrir.onupgradeneeded = () => abrir.result.createObjectStore("sons");
   banco = await pronto(abrir);
   navigator.storage?.persist?.();
-  const [nomes, valores] = await Promise.all([pronto(loja("readonly").getAllKeys()), pronto(loja("readonly").getAll())]);
-  nomes.forEach((n, i) => n === "__lib" ? lib = JSON.parse(valores[i]) : arquivos.set(n, valores[i]));
+  for (const k of await pronto(loja("readonly").getAllKeys())) if (k !== "__lib") arquivos.add(k);
+  const guardada = await pronto(loja("readonly").get("__lib"));
+  if (guardada) {
+    lib = JSON.parse(guardada);
+    faixasDaLib().forEach(t => { if (!t.arquivo && arquivos.has(t.link)) t.arquivo = t.link; });
+    await salvar(); await limpar();
+  }
   desenhar();
   enviar({ t: "mestre" });
 }
 
-// liga sons importados aos MP3 que têm o mesmo nome
-function casar() {
-  const porNome = new Map([...arquivos.keys()].map(n => [base(n), n]));
-  for (const p of Object.values(lib)) for (const s of p.streams) for (const t of s.streamData) {
-    if (arquivos.has(t.link)) continue;
-    const achado = porNome.get(t.name.toLowerCase()) || (s.streamData.length === 1 && porNome.get(s.streamName.toLowerCase()));
-    if (achado) t.link = achado;
+const faixasDaLib = () => Object.values(lib).flatMap(p => p.streams).flatMap(s => s.streamData);
+const usados = () => new Set(faixasDaLib().map(t => t.arquivo));
+const ler = chave => pronto(loja("readonly").get(chave));
+// apaga os MP3 que nenhum botão usa mais
+async function limpar() {
+  const emUso = usados();
+  for (const k of [...arquivos]) if (!emUso.has(k)) {
+    arquivos.delete(k); urls.delete(k);
+    await pronto(loja("readwrite").delete(k));
   }
 }
 
-function tocar(s) {
+async function tocar(s) {
   ctx.resume();
-  const validas = s.streamData.filter(t => arquivos.has(t.link));
+  const validas = s.streamData.filter(t => arquivos.has(t.arquivo));
   if (!validas.length) return avisar("Sem MP3 neste som. Abra o lápis e adicione.");
   const ganho = ctx.createGain();
   ganho.gain.value = s.streamVolume / 100;
@@ -123,8 +131,9 @@ function tocar(s) {
   tocando.set(s.id, ativo);
   pausado = false;
   for (const t of validas) {
-    if (!urls.has(t.link)) urls.set(t.link, URL.createObjectURL(arquivos.get(t.link)));
-    const el = new Audio(urls.get(t.link)), g = ctx.createGain(), f = { el, g, t };
+    if (!urls.has(t.arquivo)) urls.set(t.arquivo, URL.createObjectURL(await ler(t.arquivo)));
+    if (tocando.get(s.id) !== ativo) return; // parado enquanto carregava
+    const el = new Audio(urls.get(t.arquivo)), g = ctx.createGain(), f = { el, g, t };
     g.gain.value = t.mute ? 0 : t.volume / 100;
     ctx.createMediaElementSource(el).connect(g).connect(ganho);
     const intervalo = t.loop && (t.loop1 || t.loop2);
@@ -160,7 +169,7 @@ function topo() {
   $("topo").replaceChildren(
     ic("pasta", "Todas as pastas", () => { pasta = som = null; desenhar(); }),
     ic("salvar", "Importar ou exportar", () => { salvar_ = !salvar_; desenhar(); }),
-    ...(salvar_ ? [h("button", { textContent: "Importar", onclick: () => $("importar").click() }), h("button", { textContent: "Exportar", onclick: exportar })] : []),
+    ...(salvar_ ? [h("button", { textContent: "Importar", onclick: () => $("importar").click() }), h("button", { textContent: "Exportar com MP3", onclick: exportarTudo }), h("button", { textContent: "Só .djinni", onclick: exportar })] : []),
     h("span", { className: "espaco" }),
     ...(tocando.size ? [ic(pausado ? "tocar" : "pausa", pausado ? "Continuar" : "Pausar", pausarTudo),
       ic("parar", "Parar tudo", () => [...tocando.keys()].forEach(parar))] : []),
@@ -196,7 +205,7 @@ function desenhar() {
     return;
   }
   $("tela").replaceChildren(cabecalho(h("b", { textContent: p.folderName }), ordenar(), lixo(() => {
-    p.streams.forEach(s => parar(s.id)); delete lib[pasta]; pasta = null; salvar(); desenhar(); })),
+    p.streams.forEach(s => parar(s.id)); delete lib[pasta]; pasta = null; salvar(); limpar(); desenhar(); })),
     h("div", { className: "grade" }, ...p.streams.map(s => {
       const a = tocando.get(s.id);
       return h("div", { className: a ? "card ativo" : "card", onclick: () => a ? parar(s.id) : tocar(s) },
@@ -225,45 +234,70 @@ function telaSom(p) {
       faixaVol(s.streamVolume, v => { s.streamVolume = v; const a = tocando.get(s.id); if (a) a.ganho.gain.value = v / 100; }),
       h("label", {}, fade, h("input", { type: "range", min: 0, max: 15, value: s.streamFade ? s.streamFadeTime : 0,
         oninput: e => { s.streamFadeTime = Number(e.target.value); s.streamFade = s.streamFadeTime > 0; fade.textContent = `Fade out ${s.streamFadeTime}s`; }, onchange: salvar })),
-      lixo(() => { parar(s.id); p.streams = p.streams.filter(x => x !== s); som = null; salvar(); desenhar(); })),
+      lixo(() => { parar(s.id); p.streams = p.streams.filter(x => x !== s); som = null; salvar(); limpar(); desenhar(); })),
     h("div", { className: "barra" }, ...[..."🌳🔥🌧️🌊⚔️🐉👻🤫🎻🍺🏰🌙💀🐺⚡👣".matchAll(/\p{Extended_Pictographic}\uFE0F?/gu)].map(m =>
       h("button", { textContent: m[0], onclick: () => { s.streamIcon = m[0]; salvar(); desenhar(); } }))),
     ...s.streamData.map(t => {
-      const lista = h("select", { onchange: e => { t.link = e.target.value; salvar(); desenhar(); } },
-        new Option(arquivos.has(t.link) ? "" : "⚠ escolha o MP3", t.link), ...[...arquivos.keys()].map(n => new Option(n, n)));
-      lista.value = t.link;
       const vivo = () => tocando.get(s.id)?.faixas.find(f => f.t === t);
-      return h("div", { className: "linha" }, campo(t, "name", { size: 10 }), lista,
+      const tem = arquivos.has(t.arquivo);
+      return h("div", { className: "linha" }, campo(t, "name", { size: 10 }),
+        h("span", { textContent: tem ? "♪ " + t.link : "⚠ sem MP3" }),
+        h("button", { textContent: tem ? "Trocar" : "Escolher MP3", onclick: () => { alvo = t; $("arquivos").click(); } }),
         faixaVol(t.volume, v => { t.volume = v; const f = vivo(); if (f) f.g.gain.value = v / 100; }),
         h("label", {}, h("input", { type: "checkbox", checked: t.loop, onchange: e => { t.loop = e.target.checked; salvar(); } }), "Loop"),
         h("label", {}, "intervalo ", campo(t, "loop1", { type: "number", min: 0, onchange: e => { t.loop1 = +e.target.value; salvar(); } }),
           " a ", campo(t, "loop2", { type: "number", min: 0, onchange: e => { t.loop2 = +e.target.value; salvar(); } }), " s"),
-        lixo(() => { s.streamData = s.streamData.filter(x => x !== t); salvar(); desenhar(); }));
+        lixo(() => { s.streamData = s.streamData.filter(x => x !== t); salvar(); limpar(); desenhar(); }));
     }),
-    h("button", { className: "mais", textContent: "+", title: "Adicionar MP3", onclick: () => $("arquivos").click() }));
+    h("button", { className: "mais", textContent: "+", title: "Adicionar MP3", onclick: () => { alvo = null; $("arquivos").click(); } }));
 }
 
 $("arquivos").onchange = async () => {
   const s = lib[pasta]?.streams.find(x => x.id === som);
-  for (const f of $("arquivos").files) {
-    await pronto(loja("readwrite").put(f, f.name));
-    arquivos.set(f.name, f); urls.delete(f.name);
-    const falta = s?.streamData.find(t => !arquivos.has(t.link));
-    if (falta) falta.link = f.name;
-    else s?.streamData.push({ name: f.name.replace(/\.\w+$/, ""), link: f.name, volume: 70, id: id(), mute: false, loop: true, loop1: 0, loop2: 0, playing: false });
+  const escolhidos = [...$("arquivos").files].slice(0, alvo ? 1 : undefined);
+  for (const f of escolhidos) {
+    const chave = "mp3-" + id();
+    await pronto(loja("readwrite").put(f, chave));
+    arquivos.add(chave);
+    if (alvo) Object.assign(alvo, { arquivo: chave, link: f.name });
+    else s?.streamData.push({ name: f.name.replace(/\.\w+$/, ""), link: f.name, arquivo: chave, volume: 70, id: id(), mute: false, loop: true, loop1: 0, loop2: 0, playing: false });
   }
-  $("arquivos").value = ""; casar(); await salvar(); desenhar();
+  $("arquivos").value = "";
+  await salvar(); await limpar(); desenhar();
 };
 $("importar").onchange = async () => {
   try {
-    const dados = JSON.parse(await $("importar").files[0].text());
+    const f = $("importar").files[0];
+    let dados;
+    if (await f.slice(0, 4).text() === "SOM1") { // cópia completa, com MP3
+      const n = new DataView(await f.slice(4, 8).arrayBuffer()).getUint32(0, true);
+      const cab = JSON.parse(await f.slice(8, 8 + n).text());
+      let pos = 8 + n;
+      for (const a of cab.arquivos) {
+        await pronto(loja("readwrite").put(f.slice(pos, pos + a.tam, a.tipo), a.chave));
+        arquivos.add(a.chave); pos += a.tam;
+      }
+      dados = cab.lib;
+    } else dados = JSON.parse(await f.text());
     if (!Object.values(dados).every(p => Array.isArray(p.streams))) throw 0;
-    Object.assign(lib, dados); casar(); await salvar(); avisar("Importado. Sons com link do YouTube precisam de um MP3.");
-  } catch { avisar("Este arquivo não é um .djinni válido."); }
+    // mantém os MP3 já ligados quando o arquivo importado não traz nenhum
+    const antes = new Map(Object.values(lib).flatMap(p => p.streams).flatMap(s => s.streamData.map(t => [s.id + ":" + t.id, t])));
+    Object.assign(lib, dados);
+    Object.values(lib).flatMap(p => p.streams).forEach(s => s.streamData.forEach(t => {
+      const velho = antes.get(s.id + ":" + t.id);
+      if (!t.arquivo && velho?.arquivo) Object.assign(t, { arquivo: velho.arquivo, link: velho.link });
+    }));
+    await salvar(); avisar("Importado.");
+  } catch { avisar("Não consegui importar este arquivo."); }
   $("importar").value = ""; salvar_ = false; pasta = som = null; desenhar();
 };
-function exportar() {
-  h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(lib)])), download: "som-da-mesa.djinni" }).click();
+const baixar = (blob, nome) => h("a", { href: URL.createObjectURL(blob), download: nome }).click();
+const exportar = () => baixar(new Blob([JSON.stringify(lib)]), "som-da-mesa.djinni");
+async function exportarTudo() {
+  const chaves = [...usados()].filter(k => arquivos.has(k));
+  const blobs = await Promise.all(chaves.map(ler));
+  const cab = new Blob([JSON.stringify({ lib, arquivos: chaves.map((chave, i) => ({ chave, tam: blobs[i].size, tipo: blobs[i].type })) })]);
+  baixar(new Blob(["SOM1", new Uint32Array([cab.size]), cab, ...blobs]), "som-da-mesa.somdamesa");
 }
 
 const contar = () => avisar("Jogadores ouvindo: " + [...ouvintes.values()].filter(p => p.connectionState === "connected").length);
@@ -283,13 +317,33 @@ const radio = new Audio();
 radio.volume = 0.8;
 let conexao, ativado = false, eu;
 
+// som inaudível em loop: o Android passa a tratar a página como player de música
+function somDeFundo() {
+  const taxa = 8000, n = taxa * 10, v = new DataView(new ArrayBuffer(44 + n * 2));
+  const t = (p, x) => [...x].forEach((c, i) => v.setUint8(p + i, c.charCodeAt(0)));
+  t(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); t(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, taxa, true); v.setUint32(28, taxa * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); t(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(24 * Math.sin(2 * Math.PI * 30 * i / taxa)), true);
+  return URL.createObjectURL(new Blob([v], { type: "audio/wav" }));
+}
+const fundo = new Audio();
+fundo.loop = true;
+function retomar() {
+  if (!ativado) return;
+  fundo.play().catch(() => {});
+  if (radio.srcObject) radio.play().catch(() => {});
+  if (conexao && ["failed", "disconnected", "closed"].includes(conexao.connectionState)) pedir();
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) retomar(); });
+
 function pedir() { avisar("Aguardando o mestre…"); enviar({ t: "quero" }); }
 async function responder(sdp) {
   conexao?.close();
   const pc = conexao = new RTCPeerConnection(REDE);
   pc.ontrack = e => {
     radio.srcObject = e.streams[0];
-    radio.play().catch(() => { ativado = false; $("ativar").disabled = false; avisar("Toque em Ativar som."); });
+    radio.play().catch(() => { if (document.hidden) return; ativado = false; $("ativar").disabled = false; avisar("Toque em Ativar som."); });
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") avisar("Ouvindo a mesa.");
@@ -301,7 +355,17 @@ async function responder(sdp) {
   await juntar(pc);
   enviar({ t: "resposta", sdp: pc.localDescription.sdp });
 }
-$("ativar").onclick = () => { ativado = true; $("ativar").disabled = true; pedir(); };
+$("ativar").onclick = () => {
+  ativado = true; $("ativar").disabled = true;
+  fundo.src ||= somDeFundo();
+  fundo.play().catch(console.error);
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: "Som da Mesa" });
+    navigator.mediaSession.setActionHandler("play", retomar);
+    navigator.mediaSession.setActionHandler("pause", () => { fundo.pause(); radio.pause(); });
+  }
+  pedir();
+};
 $("meu").oninput = () => radio.volume = Number($("meu").value);
 
 OBR.onReady(async () => {
