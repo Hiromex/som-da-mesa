@@ -29,12 +29,12 @@
   .mais { display: block; width: calc(100% - 32px); margin: 8px 16px; padding: 14px; font-size: 28px; background: #3a3f54; border-radius: 8px; }
   #jogador { padding: 12px; display: grid; gap: 10px; }
   #ativar { background: #bb99ff; color: #191b2b; font-weight: 700; font-size: 18px; padding: 16px; border-radius: 8px; }
-  #aviso { padding: 6px 16px; opacity: .7; }
+  #aviso { padding: 6px 16px; position: sticky; bottom: 0; margin: 0; background: #222639; }
 </style>
 <div id="jogador" hidden><button id="ativar">Ativar som</button><label>Meu volume <input id="meu" type="range" min="0" max="1" step="0.05" value="0.8"></label></div>
 <div id="mestre" hidden><div id="topo" class="barra"></div><div id="tela"></div></div>
 <p id="aviso">Conectando…</p>
-<input id="arquivos" type="file" accept="audio/*" multiple hidden><input id="importar" type="file" accept=".djinni,.json,.txt,.somdamesa" hidden>
+<input id="arquivos" type="file" accept="audio/*" multiple hidden><input id="religar" type="file" accept="audio/*" multiple hidden><input id="importar" type="file" accept=".djinni,.json,.txt,.somdamesa" hidden>
 <script type="module">
 import OBR from "https://cdn.jsdelivr.net/npm/@owlbear-rodeo/sdk@3.1.0/+esm";
 
@@ -121,6 +121,7 @@ async function limpar() {
 }
 
 async function tocar(s) {
+  if (tocando.has(s.id)) return;
   ctx.resume();
   const validas = s.streamData.filter(t => arquivos.has(t.arquivo));
   if (!validas.length) return avisar("Sem MP3 neste som. Abra o lápis e adicione.");
@@ -128,8 +129,9 @@ async function tocar(s) {
   ganho.gain.value = s.streamVolume / 100;
   ganho.connect(mistura);
   const ativo = { s, ganho, faixas: [] };
+  if (!tocando.size) pausado = false;
   tocando.set(s.id, ativo);
-  pausado = false;
+  desenhar();
   for (const t of validas) {
     if (!urls.has(t.arquivo)) urls.set(t.arquivo, URL.createObjectURL(await ler(t.arquivo)));
     if (tocando.get(s.id) !== ativo) return; // parado enquanto carregava
@@ -141,7 +143,7 @@ async function tocar(s) {
     el.onended = () => {
       const min = Math.min(t.loop1, t.loop2), max = Math.max(t.loop1, t.loop2);
       if (intervalo) f.espera = setTimeout(() => el.play(), (min + Math.random() * (max - min)) * 1000);
-      else if (ativo.faixas.every(x => x.el.ended)) { tocando.delete(s.id); desenhar(); }
+      else if (ativo.faixas.every(x => x.el.ended && !(x.t.loop && (x.t.loop1 || x.t.loop2)))) { tocando.delete(s.id); desenhar(); }
     };
     ativo.faixas.push(f);
     el.play();
@@ -153,7 +155,8 @@ function parar(idSom) {
   if (!a) return;
   tocando.delete(idSom);
   const fim = a.s.streamFade ? a.s.streamFadeTime : 0;
-  a.faixas.forEach(f => clearTimeout(f.espera));
+  a.faixas.forEach(f => { clearTimeout(f.espera); f.el.onended = null; });
+  if (!tocando.size) pausado = false;
   a.ganho.gain.setValueAtTime(a.ganho.gain.value, ctx.currentTime);
   a.ganho.gain.linearRampToValueAtTime(0, ctx.currentTime + fim + 0.05);
   setTimeout(() => { a.faixas.forEach(f => { f.el.onended = null; f.el.pause(); }); a.ganho.disconnect(); }, fim * 1000 + 60);
@@ -161,7 +164,7 @@ function parar(idSom) {
 }
 function pausarTudo() {
   pausado = !pausado;
-  tocando.forEach(a => a.faixas.forEach(f => { clearTimeout(f.espera); pausado ? f.el.pause() : f.el.play(); }));
+  tocando.forEach(a => a.faixas.forEach(f => { clearTimeout(f.espera); if (pausado) f.el.pause(); else if (!f.el.ended || (f.t.loop && (f.t.loop1 || f.t.loop2))) f.el.play(); }));
   desenhar();
 }
 
@@ -169,7 +172,7 @@ function topo() {
   $("topo").replaceChildren(
     ic("pasta", "Todas as pastas", () => { pasta = som = null; desenhar(); }),
     ic("salvar", "Importar ou exportar", () => { salvar_ = !salvar_; desenhar(); }),
-    ...(salvar_ ? [h("button", { textContent: "Importar", onclick: () => $("importar").click() }), h("button", { textContent: "Exportar com MP3", onclick: exportarTudo }), h("button", { textContent: "Só .djinni", onclick: exportar })] : []),
+    ...(salvar_ ? [h("button", { textContent: "Importar", onclick: () => $("importar").click() }), h("button", { textContent: "Exportar com MP3", onclick: exportarTudo }), h("button", { textContent: "Exportar configuração", onclick: exportar }), h("button", { textContent: "Religar MP3", onclick: () => $("religar").click() })] : []),
     h("span", { className: "espaco" }),
     ...(tocando.size ? [ic(pausado ? "tocar" : "pausa", pausado ? "Continuar" : "Pausar", pausarTudo),
       ic("parar", "Parar tudo", () => [...tocando.keys()].forEach(parar))] : []),
@@ -208,7 +211,8 @@ function desenhar() {
     p.streams.forEach(s => parar(s.id)); delete lib[pasta]; pasta = null; salvar(); limpar(); desenhar(); })),
     h("div", { className: "grade" }, ...p.streams.map(s => {
       const a = tocando.get(s.id);
-      return h("div", { className: a ? "card ativo" : "card", onclick: () => a ? parar(s.id) : tocar(s) },
+      let noControle = false;
+      return h("div", { className: a ? "card ativo" : "card", onpointerdown: e => noControle = e.target.type === "range", onclick: () => { if (!noControle) a ? parar(s.id) : tocar(s); } },
         a ? faixaVol(s.streamVolume, v => { s.streamVolume = v; a.ganho.gain.value = v / 100; }) : null,
         h("div", { className: "face", textContent: s.streamIcon }),
         rodape(s.streamName, () => { som = s.id; desenhar(); }));
@@ -244,22 +248,59 @@ function telaSom(p) {
         h("span", { textContent: tem ? "♪ " + t.link : "⚠ sem MP3" }),
         h("button", { textContent: tem ? "Trocar" : "Escolher MP3", onclick: () => { alvo = t; $("arquivos").click(); } }),
         faixaVol(t.volume, v => { t.volume = v; const f = vivo(); if (f) f.g.gain.value = v / 100; }),
-        h("label", {}, h("input", { type: "checkbox", checked: t.loop, onchange: e => { t.loop = e.target.checked; salvar(); } }), "Loop"),
+        h("label", {}, h("input", { type: "checkbox", checked: t.loop, onchange: e => { t.loop = e.target.checked; const f = vivo(); if (f) f.el.loop = t.loop && !(t.loop1 || t.loop2); salvar(); } }), "Loop"),
         h("label", {}, "intervalo ", campo(t, "loop1", { type: "number", min: 0, onchange: e => { t.loop1 = +e.target.value; salvar(); } }),
           " a ", campo(t, "loop2", { type: "number", min: 0, onchange: e => { t.loop2 = +e.target.value; salvar(); } }), " s"),
-        lixo(() => { s.streamData = s.streamData.filter(x => x !== t); salvar(); limpar(); desenhar(); }));
+        lixo(() => { const f = vivo(); if (f) { clearTimeout(f.espera); f.el.pause(); } s.streamData = s.streamData.filter(x => x !== t); salvar(); limpar(); desenhar(); }));
     }),
     h("button", { className: "mais", textContent: "+", title: "Adicionar MP3", onclick: () => { alvo = null; $("arquivos").click(); } }));
 }
 
+// conversor que roda à parte, para não travar o painel
+const CONVERSOR = `importScripts("https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js");
+onmessage = ({ data: { canais, taxa } }) => {
+  const enc = new lamejs.Mp3Encoder(canais.length, taxa, 128), partes = [];
+  const pcm = canais.map(c => Int16Array.from(c, v => Math.max(-1, Math.min(1, v)) * 32767));
+  const juntar = p => p.length && partes.push(new Uint8Array(p));
+  for (let i = 0; i < pcm[0].length; i += 1152) juntar(enc.encodeBuffer(...pcm.map(c => c.subarray(i, i + 1152))));
+  juntar(enc.flush());
+  postMessage(new Blob(partes, { type: "audio/mpeg" }));
+};`;
+const mb = n => (n / 1048576).toFixed(1) + " MB";
+// MP3 a 128 kbps; mantém o original se já for leve ou se a conversão falhar
+async function converter(f) {
+  let conversor;
+  try {
+    avisar(`Convertendo ${f.name}…`);
+    const audio = await new OfflineAudioContext(2, 1, 44100).decodeAudioData(await f.arrayBuffer());
+    if (/\.mp3$/i.test(f.name) && f.size * 8 / audio.duration <= 140000) { avisar(`${f.name} já é leve, mantido.`); return f; }
+    const canais = Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, i) => audio.getChannelData(i).slice());
+    conversor = new Worker(URL.createObjectURL(new Blob([CONVERSOR], { type: "text/javascript" })));
+    const leve = await new Promise((ok, erro) => {
+      conversor.onmessage = e => ok(e.data);
+      conversor.onerror = erro;
+      conversor.postMessage({ canais, taxa: audio.sampleRate }, canais.map(c => c.buffer));
+    });
+    if (leve.size >= f.size) return f;
+    avisar(`${f.name}: ${mb(f.size)} → ${mb(leve.size)}`);
+    return leve;
+  } catch (e) {
+    console.error(e);
+    avisar(`Não consegui converter ${f.name}. Guardei o original.`);
+    return f;
+  } finally { conversor?.terminate(); }
+}
+
 $("arquivos").onchange = async () => {
+  const faixa = alvo;
   const s = lib[pasta]?.streams.find(x => x.id === som);
-  const escolhidos = [...$("arquivos").files].slice(0, alvo ? 1 : undefined);
+  const escolhidos = [...$("arquivos").files].slice(0, faixa ? 1 : undefined);
   for (const f of escolhidos) {
     const chave = "mp3-" + id();
-    await pronto(loja("readwrite").put(f, chave));
+    const leve = await converter(f);
+      await pronto(loja("readwrite").put(leve, chave));
     arquivos.add(chave);
-    if (alvo) Object.assign(alvo, { arquivo: chave, link: f.name });
+    if (faixa) Object.assign(faixa, { arquivo: chave, link: f.name });
     else s?.streamData.push({ name: f.name.replace(/\.\w+$/, ""), link: f.name, arquivo: chave, volume: 70, id: id(), mute: false, loop: true, loop1: 0, loop2: 0, playing: false });
   }
   $("arquivos").value = "";
@@ -290,6 +331,26 @@ $("importar").onchange = async () => {
     await salvar(); avisar("Importado.");
   } catch { avisar("Não consegui importar este arquivo."); }
   $("importar").value = ""; salvar_ = false; pasta = som = null; desenhar();
+};
+// escolhe todos os MP3 de uma vez e devolve cada um ao seu botão, pelo nome do arquivo
+$("religar").onchange = async () => {
+  const porNome = new Map([...$("religar").files].map(f => [f.name, f])), feitos = new Map();
+  let faltam = 0;
+  for (const t of faixasDaLib()) {
+    if (arquivos.has(t.arquivo)) continue;
+    const f = porNome.get(t.link);
+    if (!f) { faltam++; continue; }
+    if (!feitos.has(t.link)) {
+      const chave = "mp3-" + id();
+      const leve = await converter(f);
+      await pronto(loja("readwrite").put(leve, chave));
+      arquivos.add(chave); feitos.set(t.link, chave);
+    }
+    t.arquivo = feitos.get(t.link);
+  }
+  $("religar").value = ""; salvar_ = false;
+  await salvar(); desenhar();
+  avisar(`Religados: ${feitos.size} arquivo(s). Faixas ainda sem MP3: ${faltam}.`);
 };
 const baixar = (blob, nome) => h("a", { href: URL.createObjectURL(blob), download: nome }).click();
 const exportar = () => baixar(new Blob([JSON.stringify(lib)]), "som-da-mesa.djinni");
@@ -366,6 +427,9 @@ $("ativar").onclick = () => {
   }
   pedir();
 };
+setInterval(() => { if (ativado && conexao?.connectionState !== "connected") pedir(); }, 20000);
+// qualquer erro inesperado aparece na tela, para dar para anotar
+addEventListener("unhandledrejection", e => avisar("Erro: " + (e.reason?.message || e.reason?.name || e.reason)));
 $("meu").oninput = () => radio.volume = Number($("meu").value);
 
 OBR.onReady(async () => {
